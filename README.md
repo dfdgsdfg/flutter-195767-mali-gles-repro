@@ -52,6 +52,20 @@ In the original experiment on a Moto e20 (Mali-G57 r28p0, Android 11, ARM32 prof
 
 Image reuse lowered the Impeller median by 43.6%. The gap was 0.295 ms against live Skia and about 0.45 ms when both renderers reused images. The peak retained image pixel estimate was 9.75 MiB. Medium filtering softened some text edges at fractional scroll positions. These figures apply to this static-card scene on the G57. The stock SDK build above lets you measure the same comparison on your own engine and device. [Original experiment report](https://github.com/flutter/flutter/issues/195767#issuecomment-7208107195)
 
+### Design trade-offs and scope
+
+This benchmark measures the cost of redrawing static cards on Mali-G57; it is not a proposal to add Skia's general `RasterCache` to Impeller.
+
+General raster caching works against Impeller's direct-rendering model (`EnableRasterCache() == false`) and introduces clear trade-offs:
+
+- **Memory footprint:** Retaining 7–8 card textures adds an estimated 9.75 MiB of RGBA pixel bytes (actual GPU/driver residency and alignment overhead remain unmeasured).
+- **Capture spikes on dynamic content:** In a separate G57 trace, 28 off-frame `DoMakeRasterSnapshot` captures took 68.15 ms (~2.4 ms each), though total raster-thread CPU across the scroll window still dropped from 289.3 to 189.3 ms/s. Frequently changing or short-lived widgets risk worse worst-frame latency and texture allocation churn (see #193941).
+- **Text quality vs. scroll fidelity:** `FilterQuality.medium` reduced static title edge energy by 9.6–22.2%. `FilterQuality.nearest` preserved static edge energy, but scrolling motion quality is unmeasured and typically requires integer-pixel snapping.
+- **Invalidation and overflow bounds:** General widgets need automatic bounds handling (for example, shadows outside layout bounds are hardcoded to 32 logical px here) plus admission and eviction policies.
+- **Unverified hardware and backends:** Results are limited to static cards on Mali-G57 GLES; Mali-G31, Vulkan, and higher-end GPUs remain unmeasured.
+
+Because of these trade-offs, engine-side optimization work focuses on paths that preserve Impeller's direct-rendering model—such as glyph atlas lookup / prepared quad reuse ([flutter/flutter#197501](https://github.com/flutter/flutter/pull/197501)) and GLES upload/draw overhead—leaving this option strictly as a measurement reference.
+
 ### Related Flutter work
 
 - The closest match is #91648, which describes list items whose contents stay the same while their scroll offsets change. An earlier PR proposed making raster caching opt-in on `RepaintBoundary` for complex lists and was closed without merging. [Issue #91648](https://github.com/flutter/flutter/issues/91648) · [PR #101754](https://github.com/flutter/flutter/pull/101754)
