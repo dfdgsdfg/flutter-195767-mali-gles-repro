@@ -56,4 +56,30 @@ I tested two changes with local ARM32 profile engine builds at `327cc39c4d` on t
 
 Each percentage uses its own A/B baseline. Raster p99 moved in both directions across the experiments. The changes were measured on the G57 only.
 
-A substantial raster gap with Skia remained. In a separate instrumented Text run, Impeller's atlas preparation visited about 1,583 glyphs per frame while adding 23 new glyphs across 414 frames. Skia can reuse prepared text data and skip individual glyph checks when the atlas generation is unchanged. Similar reuse may help close more of the gap in Impeller. The engine experiments stopped here, and this repository records the repro and results for future investigation.
+A substantial raster gap with Skia remained. In a separate instrumented Text run, Impeller's atlas preparation visited about 1,583 glyphs per frame while adding 23 new glyphs across 414 frames. Skia can reuse prepared text data and skip individual glyph checks when the atlas generation is unchanged. Similar reuse may help close more of the gap in Impeller.
+
+## Upstream PR series measurements (#197830, #197831, #197501)
+
+Follow-up A/B benchmarks on a physical Moto e20 (`aruba-30`, Mali-G57, ARMv7 profile, Impeller OpenGLES 3.2) measured the three upstream PRs individually and combined on top of `327cc39c4d5` (ABBAAB install order, 3 passes per engine, same-session Skia reference):
+
+- **PR 1** ([flutter/flutter#197830](https://github.com/flutter/flutter/pull/197830)): Simplify translation-scale glyph quad vertex writes
+- **PR 2** ([flutter/flutter#197831](https://github.com/flutter/flutter/pull/197831)): Pack the common `SubpixelGlyph` hash key & match rasterized ARGB8 colors
+- **PR 3** ([flutter/flutter#197501](https://github.com/flutter/flutter/pull/197501)): Reuse prepared glyph quads in `ContentContext` via bounded `TextQuadCache` (stacked on PR 1)
+
+| Comparison | Tab | Pooled p50 (ms) | Pooled p75 (ms) | Pooled p90 (ms) | Pooled mean (ms) | p50 change | Skia gap closed |
+|---|---|---:|---:|---:|---:|---:|---:|
+| PR 1 (`#197830`) vs stock | Cards | 7.418 → 8.038 | 9.05 → 8.79 | 9.743 → 9.893 | 7.730 → 7.925 | -8.36% | -17.15% |
+| PR 1 (`#197830`) vs stock | Text | 7.821 → 7.835 | 8.69 → 8.86 | 9.345 → 10.125 | 7.972 → 7.996 | -0.19% | -0.38% |
+| PR 2 (`#197831`) vs stock | Cards | 7.421 → 7.952 | 9.06 → 8.45 | 9.811 → 9.281 | 7.735 → 7.716 | -7.16% | -14.85% |
+| PR 2 (`#197831`) vs stock | Text | 7.691 → 7.794 | 8.63 → 8.32 | 9.244 → 8.982 | 7.875 → 7.541 | -1.34% | -2.76% |
+| PR 3 (`#197501`) vs PR 1 | Cards | 7.980 → 7.847 | 8.77 → 8.41 | 9.438 → 9.214 | 7.673 → 7.661 | +1.67% | +3.16% |
+| PR 3 (`#197501`) vs PR 1 | Text | 7.927 → 7.506 | 9.07 → 8.00 | 10.137 → 8.778 | 8.068 → 7.449 | +5.31% | +10.65% |
+| PR 1+2+3 vs stock | Cards | 7.728 → 7.461 | 9.15 → 7.99 | 9.810 → 8.902 | 7.825 → 7.504 | +3.45% | +6.92% |
+| PR 1+2+3 vs stock | Text | 7.829 → 6.221 | 8.70 → 6.74 | 9.205 → 8.144 | 7.916 → 6.566 | +20.54% | +41.72% |
+
+All 8 pass-1 app-region screenshot pairs (`720 × 1,552`, excluding the 48 px status bar) had 0 differing RGBA pixels. Same-session Skia raster p50 was `3.775–3.869 ms` (Cards) and `3.953–3.999 ms` (Text).
+
+Notes:
+- **PR 2 + PR 3 synergy**: Because PR 3 (`TextQuadCache`) is scoped to `ContentContext` and leaves `CollectNewGlyphs` unchanged, per-frame glyph hashing in `CollectNewGlyphs` still runs on every frame. Without PR 2 it uses the multi-field hash; combining PR 2 and PR 3 reduces both `TextContents` and `CollectNewGlyphs` CPU cost together.
+- **Moto e20 DVFS bimodal behavior**: Frame-time histograms on this device show two CPU OPP bands (`~5.5–6.5 ms` and `~7.5–9.0 ms`). For PR 2 alone, Text mean (`7.875 → 7.541 ms`), p10 (`6.33 → 5.41 ms`), p75 (`8.63 → 8.32 ms`), p90 (`9.244 → 8.982 ms`), and Cards p75/p90 (`9.06 → 8.45` / `9.811 → 9.281 ms`) improved, while lower CPU utilization increased low-OPP dwell time so p50 landed in the low-OPP peak. Combining PR 1+2+3 eliminates the `7.5–8.5 ms` Text mode (`65%` of frames in `5.5–6.5 ms`, unimodal `p50 = 6.221 ms`).
+- **PR 1 standalone**: Shows no standalone p50 gain on Moto e20 (`Text 7.821 → 7.835 ms`, Cards p75 `-0.26 ms` with p50 shifted `7.418 → 8.038 ms`); it serves primarily as a cleanup prerequisite for PR 3.
